@@ -30,6 +30,7 @@ func newTestApp(t *testing.T) (*App, *fakeOut, *[]string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.Engine.Fade = 0
 	return a, out, &sent
 }
 
@@ -126,6 +127,76 @@ func TestErrors(t *testing.T) {
 	}
 	if a.Engine.Effect() != "roll" {
 		t.Error("errors must not change state")
+	}
+}
+
+func TestTemporaryCommands(t *testing.T) {
+	a, _, sent := newTestApp(t)
+	a.Engine.Fade = 0
+	feed := func(s string) map[string]any {
+		n := len(*sent)
+		a.Feed([]byte(s + "\n"))
+		if len(*sent) != n+1 {
+			t.Fatalf("no reply to %s", s)
+		}
+		return decode(t, (*sent)[n])
+	}
+	if r := feed(`{"cmd":"fade","ms":0}`); r["ok"] != true {
+		t.Error(r)
+	}
+	if r := feed(`{"cmd":"temp","name":"solid","seconds":0.1,"color":[9,9,9]}`); r["ok"] != true {
+		t.Error(r)
+	}
+	st := feed(`{"cmd":"status"}`)
+	if st["effect"] != "solid" || st["base"] != "roll" || st["temp"] != "solid" || st["tempSeconds"].(float64) <= 0 || st["fade"] != 0.0 {
+		t.Error(st)
+	}
+	now := time.Now()
+	n := len(*sent)
+	for i := 0; i < 10; i++ {
+		now = now.Add(20 * time.Millisecond)
+		a.Frame(now)
+	}
+	if len(*sent) != n+1 {
+		t.Fatalf("expected temp_end event, got %v", (*sent)[n:])
+	}
+	ev := decode(t, (*sent)[n])
+	if ev["event"] != "temp_end" || ev["reason"] != "expired" || ev["effect"] != "roll" {
+		t.Error(ev)
+	}
+	st = feed(`{"cmd":"status"}`)
+	if _, has := st["temp"]; has || st["effect"] != "roll" {
+		t.Error(st)
+	}
+
+	if r := feed(`{"cmd":"cancel"}`); r["cancelled"] != false {
+		t.Error(r)
+	}
+	feed(`{"cmd":"temp","name":"breathe","loops":2}`)
+	n = len(*sent)
+	a.Feed([]byte(`{"cmd":"cancel"}` + "\n"))
+	if len(*sent) != n+2 {
+		t.Fatalf("want event + ack, got %v", (*sent)[n:])
+	}
+	// event comes before the ack
+	if ev := decode(t, (*sent)[n]); ev["event"] != "temp_end" || ev["reason"] != "cancelled" {
+		t.Error(ev)
+	}
+	if r := decode(t, (*sent)[n+1]); r["cancelled"] != true {
+		t.Error(r)
+	}
+
+	for in, want := range map[string]string{
+		`{"cmd":"temp","name":"solid"}`:              "missing seconds or loops",
+		`{"cmd":"temp","name":"solid","seconds":-1}`: "seconds must be",
+		`{"cmd":"temp","name":"solid","loops":0}`:    "loops must be",
+		`{"cmd":"temp","seconds":1}`:                 "missing name",
+		`{"cmd":"fade"}`:                             "missing ms",
+		`{"cmd":"fade","ms":99999}`:                  "ms must be",
+	} {
+		if r := feed(in); r["ok"] != false || !strings.Contains(r["err"].(string), want) {
+			t.Errorf("%s -> %v", in, r)
+		}
 	}
 }
 

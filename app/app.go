@@ -48,6 +48,9 @@ func New(cfg Config, send func([]byte), out Output, setLED func(bool)) (*App, er
 	}
 	a := &App{Engine: eng, cfg: cfg, send: send, out: out}
 	a.Status.Set = setLED
+	eng.OnTempEnd = func(reason engine.EndReason, now string) {
+		a.send(protocol.Event("temp_end").Str("reason", string(reason)).Str("effect", now).Bytes())
+	}
 	a.framer.OnLine = a.onLine
 	a.framer.OnError = func(err error) {
 		a.Status.Error(time.Now())
@@ -123,6 +126,38 @@ func (a *App) dispatch(c *protocol.Command) (*protocol.Builder, error) {
 	case "off":
 		return nil, e.SetEffect("off", nil)
 
+	case "temp":
+		if !c.Has(protocol.FName) {
+			return nil, errMissing("name")
+		}
+		if !c.Has(protocol.FSeconds) && !c.Has(protocol.FLoops) {
+			return nil, errMissing("seconds or loops")
+		}
+		if c.Has(protocol.FSeconds) && c.Seconds <= 0 {
+			return nil, errRange("seconds", ">0")
+		}
+		if c.Has(protocol.FLoops) && c.Loops <= 0 {
+			return nil, errRange("loops", ">0")
+		}
+		if err := validateParams(c); err != nil {
+			return nil, err
+		}
+		return nil, e.SetTemporary(c.Name, func(p *effects.Params) { applyParams(p, c) }, c.Seconds, c.Loops)
+
+	case "cancel":
+		had := e.Cancel()
+		return protocol.NewBuilder(c.ID).Bool("ok", true).Str("cmd", c.Cmd).Bool("cancelled", had), nil
+
+	case "fade":
+		if !c.Has(protocol.FMs) {
+			return nil, errMissing("ms")
+		}
+		if c.Ms < 0 || c.Ms > 60000 {
+			return nil, errRange("ms", "0..60000")
+		}
+		e.Fade = float64(c.Ms) / 1000
+		return nil, nil
+
 	case "param":
 		if err := validateParams(c); err != nil {
 			return nil, err
@@ -172,10 +207,14 @@ func (a *App) dispatch(c *protocol.Command) (*protocol.Builder, error) {
 
 func (a *App) status(b *protocol.Builder) {
 	e := a.Engine
-	b.Str("effect", e.Effect())
+	b.Str("effect", e.Effect()).Str("base", e.BaseEffect())
+	if name, secs, loops, active := e.Temporary(); active {
+		b.Str("temp", name).Float("tempSeconds", secs).Int("tempLoops", int64(loops))
+	}
 	writeParams(b, e.Params())
 	b.Int("brightness", int64(e.Brightness)).
 		Bool("gamma", e.Gamma).
+		Int("fade", int64(e.Fade*1000+0.5)).
 		Int("len", int64(e.Length()))
 }
 
