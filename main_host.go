@@ -14,13 +14,15 @@ import (
 	"strings"
 	"time"
 
-	"picoled/effects"
+	"picoled/engine"
 	"picoled/protocol"
 )
 
 func main() {
-	leds := make([]color.RGBA, DefaultLEDs)
-	effect := "roll"
+	eng, err := engine.New(MaxLEDs, DefaultLEDs, "roll")
+	if err != nil {
+		panic(err)
+	}
 	out := bufio.NewWriter(os.Stdout)
 
 	lines := make(chan []byte, 16)
@@ -38,7 +40,10 @@ func main() {
 			return
 		}
 		if c.Cmd == "effect" && c.Has(protocol.FName) {
-			effect = c.Name
+			if err := eng.SetEffect(c.Name, nil); err != nil {
+				out.Write(protocol.Err(c.ID, c.Cmd, err.Error()))
+				return
+			}
 			out.Write(protocol.OK(c.ID, c.Cmd))
 			return
 		}
@@ -58,8 +63,7 @@ func main() {
 		}
 		out.Flush()
 
-		effects.Fill(effect, leds)
-		render(effect, leds)
+		render(eng.Effect(), eng.Step(Tick.Seconds()))
 
 		next = sleepUntilNextTick(next)
 	}

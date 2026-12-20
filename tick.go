@@ -9,6 +9,8 @@ const (
 	Tick = time.Second / FPS
 	// DefaultLEDs is the strip length used until changed at runtime.
 	DefaultLEDs = 30
+	// MaxLEDs bounds the pixel buffers (and raw frame size).
+	MaxLEDs = 300
 )
 
 // sleepUntilNextTick sleeps until next+Tick and returns the new deadline.

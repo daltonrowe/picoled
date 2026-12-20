@@ -3,14 +3,13 @@
 package main
 
 import (
-	"image/color"
 	"machine"
 	"time"
 
 	"tinygo.org/x/drivers/ws2812"
 
 	"picoled/app"
-	"picoled/effects"
+	"picoled/engine"
 	"picoled/protocol"
 	"picoled/serial"
 )
@@ -23,8 +22,10 @@ func main() {
 	machine.LED.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	status := app.StatusLED{Set: machine.LED.Set}
 
-	leds := make([]color.RGBA, DefaultLEDs)
-	effect := "roll"
+	eng, err := engine.New(MaxLEDs, DefaultLEDs, "roll")
+	if err != nil {
+		panic(err)
+	}
 
 	framer := protocol.Framer{
 		OnLine: func(line []byte) {
@@ -35,7 +36,10 @@ func main() {
 				return
 			}
 			if c.Cmd == "effect" && c.Has(protocol.FName) {
-				effect = c.Name
+				if err := eng.SetEffect(c.Name, nil); err != nil {
+					serial.Write(protocol.Err(c.ID, c.Cmd, err.Error()))
+					return
+				}
 				serial.Write(protocol.OK(c.ID, c.Cmd))
 				return
 			}
@@ -55,8 +59,7 @@ func main() {
 			status.Activity(time.Now())
 		}
 
-		effects.Fill(effect, leds)
-		ws.WriteColors(leds)
+		ws.WriteColors(eng.Step(Tick.Seconds()))
 		status.Tick(time.Now())
 
 		next = sleepUntilNextTick(next)
