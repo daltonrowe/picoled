@@ -1,3 +1,5 @@
+//go:build tinygo
+
 package serial
 
 import (
@@ -32,7 +34,6 @@ func Read() (data string, err error) {
 	if len(data) == 0 {
 		err = errors.New("Effect not found")
 	}
-	
+
 	return
 }
-

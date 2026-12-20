@@ -1,4 +1,4 @@
-module picoboard
+module picoled
 
 go 1.23.3
 
