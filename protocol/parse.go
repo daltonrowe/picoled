@@ -238,6 +238,9 @@ func (p *parser) literal(s string) error {
 
 func (p *parser) boolean() (bool, error) {
 	p.ws()
+	if p.pos >= len(p.b) {
+		return false, ErrSyntax
+	}
 	switch p.peek() {
 	case 't':
 		return true, p.literal("true")
@@ -259,6 +262,9 @@ func (p *parser) num() (float64, error) {
 		break
 	}
 	if start == p.pos {
+		if p.pos >= len(p.b) {
+			return 0, ErrSyntax
+		}
 		return 0, ErrType
 	}
 	f, err := strconv.ParseFloat(string(p.b[start:p.pos]), 64)
@@ -326,6 +332,9 @@ func (p *parser) color() ([3]uint8, error) {
 
 func (p *parser) str() (string, error) {
 	p.ws()
+	if p.pos >= len(p.b) {
+		return "", ErrSyntax
+	}
 	if p.peek() != '"' {
 		return "", ErrType
 	}

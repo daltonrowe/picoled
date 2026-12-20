@@ -1,6 +1,13 @@
 package main
 
-import "time"
+import (
+	"time"
+
+	"picoled/app"
+)
+
+// Version is reported by the info command.
+const Version = "0.4.0"
 
 const (
 	// FPS is the target render rate.
@@ -12,6 +19,16 @@ const (
 	// MaxLEDs bounds the pixel buffers (and raw frame size).
 	MaxLEDs = 300
 )
+
+func config() app.Config {
+	return app.Config{
+		Version:     Version,
+		MaxLEDs:     MaxLEDs,
+		DefaultLEDs: DefaultLEDs,
+		FPS:         FPS,
+		Effect:      "roll",
+	}
+}
 
 // sleepUntilNextTick sleeps until next+Tick and returns the new deadline.
 // If rendering fell behind by more than a tick the schedule is resynced to

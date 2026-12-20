@@ -14,67 +14,71 @@ import (
 	"strings"
 	"time"
 
-	"picoled/engine"
-	"picoled/protocol"
+	"picoled/app"
 )
 
+type ansiOut struct {
+	label func() string
+}
+
+func (o ansiOut) WriteColors(leds []color.RGBA) error {
+	if os.Getenv("PICOLED_QUIET") != "" {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteString("\r\033[K")
+	for _, c := range leds {
+		fmt.Fprintf(&b, "\033[48;2;%d;%d;%dm \033[0m", c.R, c.G, c.B)
+	}
+	b.WriteString(" " + o.label())
+	os.Stderr.WriteString(b.String())
+	return nil
+}
+
 func main() {
-	eng, err := engine.New(MaxLEDs, DefaultLEDs, "roll")
+	out := bufio.NewWriter(os.Stdout)
+	var a *app.App
+	a, err := app.New(config(), func(b []byte) { out.Write(b) }, ansiOut{func() string { return a.Engine.Effect() }}, nil)
 	if err != nil {
 		panic(err)
 	}
-	out := bufio.NewWriter(os.Stdout)
 
-	lines := make(chan []byte, 16)
+	chunks := make(chan []byte, 64)
 	go func() {
-		sc := bufio.NewScanner(os.Stdin)
-		for sc.Scan() {
-			lines <- append([]byte(nil), sc.Bytes()...)
-		}
-	}()
-
-	handle := func(line []byte) {
-		c, err := protocol.Parse(line)
-		if err != nil {
-			out.Write(protocol.Err("", "", err.Error()))
-			return
-		}
-		if c.Cmd == "effect" && c.Has(protocol.FName) {
-			if err := eng.SetEffect(c.Name, nil); err != nil {
-				out.Write(protocol.Err(c.ID, c.Cmd, err.Error()))
+		buf := make([]byte, 4096)
+		for {
+			n, err := os.Stdin.Read(buf)
+			if n > 0 {
+				chunks <- append([]byte(nil), buf[:n]...)
+			}
+			if err != nil {
+				close(chunks)
 				return
 			}
-			out.Write(protocol.OK(c.ID, c.Cmd))
-			return
 		}
-		out.Write(protocol.Err(c.ID, c.Cmd, "unknown command"))
-	}
+	}()
 
 	next := time.Now()
 	for {
 	drain:
 		for {
 			select {
-			case l := <-lines:
-				handle(l)
+			case c, ok := <-chunks:
+				if !ok {
+					out.Flush()
+					if os.Getenv("PICOLED_EXIT_ON_EOF") != "" {
+						return
+					}
+					chunks = nil
+					break drain
+				}
+				a.Feed(c)
 			default:
 				break drain
 			}
 		}
 		out.Flush()
-
-		render(eng.Effect(), eng.Step(Tick.Seconds()))
-
+		a.Frame(time.Now())
 		next = sleepUntilNextTick(next)
 	}
-}
-
-func render(effect string, leds []color.RGBA) {
-	var b strings.Builder
-	b.WriteString("\r\033[K")
-	for _, c := range leds {
-		fmt.Fprintf(&b, "\033[48;2;%d;%d;%dm \033[0m", c.R, c.G, c.B)
-	}
-	fmt.Fprintf(&b, " %s", effect)
-	os.Stderr.WriteString(b.String())
 }

@@ -1,0 +1,232 @@
+// Package app ties the protocol, engine and strip output together. It is
+// hardware independent: the firmware and the host simulator each supply a
+// transport writer and a pixel output.
+package app
+
+import (
+	"image/color"
+	"time"
+
+	"picoled/effects"
+	"picoled/engine"
+	"picoled/pixel"
+	"picoled/protocol"
+)
+
+// Output receives finished frames. ws2812.Device satisfies it.
+type Output interface {
+	WriteColors([]color.RGBA) error
+}
+
+// Config sizes and labels the application.
+type Config struct {
+	Version     string
+	MaxLEDs     int
+	DefaultLEDs int
+	FPS         int
+	Effect      string
+}
+
+// App is the firmware's brain.
+type App struct {
+	Engine *engine.Engine
+	Status StatusLED
+
+	cfg    Config
+	framer protocol.Framer
+	send   func([]byte)
+	out    Output
+	last   time.Time
+}
+
+// New wires an App. send writes bytes to the host, out drives the strip,
+// setLED drives the status indicator (may be nil).
+func New(cfg Config, send func([]byte), out Output, setLED func(bool)) (*App, error) {
+	eng, err := engine.New(cfg.MaxLEDs, cfg.DefaultLEDs, cfg.Effect)
+	if err != nil {
+		return nil, err
+	}
+	a := &App{Engine: eng, cfg: cfg, send: send, out: out}
+	a.Status.Set = setLED
+	a.framer.OnLine = a.onLine
+	a.framer.OnError = func(err error) {
+		a.Status.Error(time.Now())
+		a.send(protocol.Err("", "", err.Error()))
+	}
+	return a, nil
+}
+
+// Feed passes bytes received from the host into the protocol layer.
+func (a *App) Feed(b []byte) {
+	if len(b) == 0 {
+		return
+	}
+	a.Status.Activity(time.Now())
+	a.framer.Feed(b)
+}
+
+// Frame renders and outputs one frame. Call it once per tick.
+func (a *App) Frame(now time.Time) {
+	dt := 1.0 / float64(a.cfg.FPS)
+	if !a.last.IsZero() {
+		dt = now.Sub(a.last).Seconds()
+		if dt > 0.1 {
+			dt = 0.1
+		}
+	}
+	a.last = now
+	a.out.WriteColors(a.Engine.Step(dt))
+	a.Status.Tick(now)
+}
+
+func (a *App) onLine(line []byte) {
+	c, err := protocol.Parse(line)
+	if err != nil {
+		a.Status.Error(time.Now())
+		a.send(protocol.Err("", "", err.Error()))
+		return
+	}
+	resp := a.Handle(&c)
+	if len(resp) > 0 {
+		a.send(resp)
+	}
+}
+
+// Handle executes a parsed command and returns the reply.
+func (a *App) Handle(c *protocol.Command) []byte {
+	resp, err := a.dispatch(c)
+	if err != nil {
+		a.Status.Error(time.Now())
+		return protocol.Err(c.ID, c.Cmd, err.Error())
+	}
+	if resp == nil {
+		return protocol.OK(c.ID, c.Cmd)
+	}
+	return resp.Bytes()
+}
+
+func (a *App) dispatch(c *protocol.Command) (*protocol.Builder, error) {
+	e := a.Engine
+	switch c.Cmd {
+	case "ping":
+		return nil, nil
+
+	case "effect":
+		if !c.Has(protocol.FName) {
+			return nil, errMissing("name")
+		}
+		if err := validateParams(c); err != nil {
+			return nil, err
+		}
+		return nil, e.SetEffect(c.Name, func(p *effects.Params) { applyParams(p, c) })
+
+	case "off":
+		return nil, e.SetEffect("off", nil)
+
+	case "param":
+		if err := validateParams(c); err != nil {
+			return nil, err
+		}
+		applyParams(e.Params(), c)
+		return nil, nil
+
+	case "brightness":
+		if !c.Has(protocol.FValue) {
+			return nil, errMissing("value")
+		}
+		if c.Value < 0 || c.Value > 255 {
+			return nil, errRange("value", "0..255")
+		}
+		e.Brightness = uint8(c.Value)
+		return nil, nil
+
+	case "gamma":
+		if !c.Has(protocol.FEnabled) {
+			return nil, errMissing("enabled")
+		}
+		e.Gamma = c.Enabled
+		return nil, nil
+
+	case "len":
+		if !c.Has(protocol.FValue) {
+			return nil, errMissing("value")
+		}
+		return nil, e.SetLength(int(c.Value))
+
+	case "info":
+		b := protocol.NewBuilder(c.ID).Bool("ok", true).Str("cmd", c.Cmd).
+			Str("version", a.cfg.Version).
+			Int("len", int64(e.Length())).
+			Int("maxLen", int64(e.MaxLength())).
+			Int("fps", int64(a.cfg.FPS)).
+			Strs("effects", effects.Names())
+		return b, nil
+
+	case "status":
+		b := protocol.NewBuilder(c.ID).Bool("ok", true).Str("cmd", c.Cmd)
+		a.status(b)
+		return b, nil
+	}
+	return nil, errUnknownCommand
+}
+
+func (a *App) status(b *protocol.Builder) {
+	e := a.Engine
+	b.Str("effect", e.Effect())
+	writeParams(b, e.Params())
+	b.Int("brightness", int64(e.Brightness)).
+		Bool("gamma", e.Gamma).
+		Int("len", int64(e.Length()))
+}
+
+func writeParams(b *protocol.Builder, p *effects.Params) {
+	b.Float("speed", p.Speed).
+		Float("period", p.Period).
+		Color("color", pixel.To3(p.Color)).
+		Color("color2", pixel.To3(p.Color2)).
+		Bool("reverse", p.Reverse).
+		Float("density", p.Density).
+		Float("level", p.Level)
+}
+
+// validateParams checks the tunable fields a command carries.
+func validateParams(c *protocol.Command) error {
+	if c.Has(protocol.FSpeed) && (c.Speed <= 0 || c.Speed > 1000) {
+		return errRange("speed", ">0 and <=1000")
+	}
+	if c.Has(protocol.FPeriod) && (c.Period <= 0 || c.Period > 100000) {
+		return errRange("period", ">0")
+	}
+	if c.Has(protocol.FDensity) && (c.Density < 0 || c.Density > 1) {
+		return errRange("density", "0..1")
+	}
+	if c.Has(protocol.FLevel) && (c.Level < 0 || c.Level > 1) {
+		return errRange("level", "0..1")
+	}
+	return nil
+}
+
+// applyParams copies the tunable fields present in c onto p.
+func applyParams(p *effects.Params, c *protocol.Command) {
+	if c.Has(protocol.FSpeed) {
+		p.Speed = c.Speed
+	}
+	if c.Has(protocol.FPeriod) {
+		p.Period = c.Period
+	}
+	if c.Has(protocol.FColor) {
+		p.Color = pixel.From3(c.Color)
+	}
+	if c.Has(protocol.FColor2) {
+		p.Color2 = pixel.From3(c.Color2)
+	}
+	if c.Has(protocol.FReverse) {
+		p.Reverse = c.Reverse
+	}
+	if c.Has(protocol.FDensity) {
+		p.Density = c.Density
+	}
+	if c.Has(protocol.FLevel) {
+		p.Level = c.Level
+	}
+}

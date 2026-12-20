@@ -1,0 +1,141 @@
+package app
+
+import (
+	"encoding/json"
+	"image/color"
+	"strings"
+	"testing"
+	"time"
+
+	"picoled/pixel"
+)
+
+type fakeOut struct {
+	frames int
+	last   []color.RGBA
+}
+
+func (f *fakeOut) WriteColors(c []color.RGBA) error {
+	f.frames++
+	f.last = append(f.last[:0], c...)
+	return nil
+}
+
+func newTestApp(t *testing.T) (*App, *fakeOut, *[]string) {
+	t.Helper()
+	var sent []string
+	out := &fakeOut{}
+	a, err := New(Config{Version: "test", MaxLEDs: 100, DefaultLEDs: 10, FPS: 50, Effect: "roll"},
+		func(b []byte) { sent = append(sent, strings.TrimSpace(string(b))) }, out, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a, out, &sent
+}
+
+func decode(t *testing.T, s string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(s), &m); err != nil {
+		t.Fatalf("%v: %s", err, s)
+	}
+	return m
+}
+
+func TestCommands(t *testing.T) {
+	a, out, sent := newTestApp(t)
+	feed := func(s string) map[string]any {
+		n := len(*sent)
+		a.Feed([]byte(s + "\n"))
+		if len(*sent) != n+1 {
+			t.Fatalf("no reply to %s", s)
+		}
+		return decode(t, (*sent)[n])
+	}
+
+	if r := feed(`{"cmd":"ping","id":1}`); r["ok"] != true || r["id"] != 1.0 {
+		t.Error(r)
+	}
+	if r := feed(`{"cmd":"effect","name":"solid","color":"#102030","speed":2}`); r["ok"] != true {
+		t.Error(r)
+	}
+	a.Engine.Gamma = false
+	a.Frame(time.Now())
+	if out.frames != 1 || len(out.last) != 10 || out.last[0] != pixel.RGB(0x10, 0x20, 0x30) {
+		t.Errorf("frame %v", out.last)
+	}
+	if r := feed(`{"cmd":"param","color":[1,2,3],"reverse":true}`); r["ok"] != true {
+		t.Error(r)
+	}
+	a.Frame(time.Now())
+	if out.last[0] != pixel.RGB(1, 2, 3) {
+		t.Errorf("param colour %v", out.last[0])
+	}
+	if r := feed(`{"cmd":"brightness","value":0}`); r["ok"] != true || a.Engine.Brightness != 0 {
+		t.Error(r)
+	}
+	a.Frame(time.Now())
+	if out.last[0] != pixel.Black {
+		t.Errorf("brightness %v", out.last[0])
+	}
+	if r := feed(`{"cmd":"gamma","enabled":true}`); r["ok"] != true || !a.Engine.Gamma {
+		t.Error(r)
+	}
+	if r := feed(`{"cmd":"len","value":42}`); r["ok"] != true || a.Engine.Length() != 42 {
+		t.Error(r)
+	}
+	if r := feed(`{"cmd":"off"}`); r["ok"] != true || a.Engine.Effect() != "off" {
+		t.Error(r)
+	}
+
+	info := feed(`{"cmd":"info","id":"i"}`)
+	if info["version"] != "test" || info["maxLen"] != 100.0 || info["len"] != 42.0 || info["fps"] != 50.0 || info["id"] != "i" {
+		t.Error(info)
+	}
+	if effs, _ := info["effects"].([]any); len(effs) < 6 {
+		t.Error(info["effects"])
+	}
+
+	st := feed(`{"cmd":"status"}`)
+	if st["effect"] != "off" || st["brightness"] != 0.0 || st["gamma"] != true || st["len"] != 42.0 || st["speed"] != 1.0 {
+		t.Error(st)
+	}
+}
+
+func TestErrors(t *testing.T) {
+	a, _, sent := newTestApp(t)
+	cases := map[string]string{
+		`{"cmd":"nope"}`:                           "unknown command",
+		`{"cmd":"effect"}`:                         "missing name",
+		`{"cmd":"effect","name":"zzz"}`:            "unknown effect",
+		`{"cmd":"effect","name":"roll","speed":0}`: "speed must be",
+		`{"cmd":"brightness"}`:                     "missing value",
+		`{"cmd":"brightness","value":256}`:         "value must be",
+		`{"cmd":"len","value":1000}`:               "bad length",
+		`{"cmd":"gamma"}`:                          "missing enabled",
+		`{"cmd":"param","density":2}`:              "density must be",
+		`{"cmd":`:                                  "bad json",
+	}
+	for in, want := range cases {
+		n := len(*sent)
+		a.Feed([]byte(in + "\n"))
+		r := decode(t, (*sent)[n])
+		if r["ok"] != false || !strings.Contains(r["err"].(string), want) {
+			t.Errorf("%s -> %v, want err %q", in, r, want)
+		}
+	}
+	if a.Engine.Effect() != "roll" {
+		t.Error("errors must not change state")
+	}
+}
+
+func TestSplitFeed(t *testing.T) {
+	a, _, sent := newTestApp(t)
+	msg := `{"cmd":"effect","name":"breathe"}` + "\r\n"
+	for i := 0; i < len(msg); i++ {
+		a.Feed([]byte{msg[i]})
+	}
+	if len(*sent) != 1 || a.Engine.Effect() != "breathe" {
+		t.Errorf("%v %s", *sent, a.Engine.Effect())
+	}
+}
