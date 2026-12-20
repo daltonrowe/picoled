@@ -26,6 +26,7 @@ const (
 	FMs
 	FTimeout
 	FFallback
+	FInterpolate
 )
 
 // Command is a parsed control message. Cmd is always present; everything
@@ -50,8 +51,9 @@ type Command struct {
 	Ms      int
 	Timeout int
 
-	Enabled bool
-	Reverse bool
+	Enabled     bool
+	Reverse     bool
+	Interpolate bool
 
 	Color  [3]uint8
 	Color2 [3]uint8

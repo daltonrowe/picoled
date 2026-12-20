@@ -4,10 +4,11 @@ import (
 	"time"
 
 	"picoled/app"
+	"picoled/protocol"
 )
 
 // Version is reported by the info command.
-const Version = "0.5.0"
+const Version = "0.6.0"
 
 const (
 	// FPS is the target render rate.
@@ -16,8 +17,8 @@ const (
 	Tick = time.Second / FPS
 	// DefaultLEDs is the strip length used until changed at runtime.
 	DefaultLEDs = 30
-	// MaxLEDs bounds the pixel buffers (and raw frame size).
-	MaxLEDs = 300
+	// MaxLEDs bounds the pixel buffers; it matches the largest raw frame.
+	MaxLEDs = protocol.MaxPixels
 )
 
 func config() app.Config {

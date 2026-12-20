@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"picoled/pixel"
+	"picoled/protocol"
 )
 
 type fakeOut struct {
@@ -197,6 +198,66 @@ func TestTemporaryCommands(t *testing.T) {
 		if r := feed(in); r["ok"] != false || !strings.Contains(r["err"].(string), want) {
 			t.Errorf("%s -> %v", in, r)
 		}
+	}
+}
+
+func TestRawFrames(t *testing.T) {
+	a, out, sent := newTestApp(t)
+	feed := func(s string) map[string]any {
+		n := len(*sent)
+		a.Feed([]byte(s + "\n"))
+		return decode(t, (*sent)[n])
+	}
+	rgb := make([]byte, 10*3)
+	for i := range rgb {
+		rgb[i] = byte(i)
+	}
+	fr := protocol.EncodeFrame(1, rgb)
+	a.Feed(fr[:5])
+	a.Feed(fr[5:])
+	if len(*sent) != 0 {
+		t.Fatalf("frames must not be acked: %v", *sent)
+	}
+	a.Engine.Gamma = false
+	a.Frame(time.Now())
+	if out.last[1] != pixel.RGB(3, 4, 5) {
+		t.Errorf("%v", out.last[:3])
+	}
+	st := feed(`{"cmd":"status"}`)
+	if st["effect"] != "raw" || st["raw"] != true || st["rawFrames"] != 1.0 || st["rawSeq"] != 1.0 {
+		t.Error(st)
+	}
+	bad := append([]byte(nil), fr...)
+	bad[len(bad)-1]++
+	a.Feed(bad)
+	if r := decode(t, (*sent)[len(*sent)-1]); r["ok"] != false || r["err"] != "bad checksum" {
+		t.Error(r)
+	}
+	if r := feed(`{"cmd":"raw","timeout":500,"fallback":"off","interpolate":false}`); r["ok"] != true {
+		t.Error(r)
+	}
+	st = feed(`{"cmd":"status"}`)
+	if st["rawTimeout"] != 500.0 || st["rawFallback"] != "off" || st["rawInterpolate"] != false || st["rawErrors"] != 1.0 {
+		t.Error(st)
+	}
+	if r := feed(`{"cmd":"raw","fallback":"weird"}`); r["ok"] != false {
+		t.Error(r)
+	}
+	now := time.Now()
+	n := len(*sent)
+	for i := 0; i < 30; i++ {
+		now = now.Add(20 * time.Millisecond)
+		a.Frame(now)
+	}
+	if len(*sent) != n+1 {
+		t.Fatalf("want raw_timeout event, got %v", (*sent)[n:])
+	}
+	if ev := decode(t, (*sent)[n]); ev["event"] != "raw_timeout" || ev["effect"] != "off" {
+		t.Error(ev)
+	}
+	a.Feed(fr)
+	if r := feed(`{"cmd":"raw","enabled":false}`); r["ok"] != true || a.Engine.RawActive() {
+		t.Error("raw enabled:false should exit raw mode")
 	}
 }
 

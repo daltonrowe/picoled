@@ -93,3 +93,63 @@ func TestBuilderProducesValidJSON(t *testing.T) {
 		t.Errorf("empty id should be omitted: %s", ok)
 	}
 }
+
+func TestFramerBinary(t *testing.T) {
+	var frames [][]byte
+	var seqs []uint8
+	var lines [][]byte
+	var errs []error
+	f := Framer{
+		OnLine: func(l []byte) { lines = append(lines, append([]byte(nil), l...)) },
+		OnFrame: func(s uint8, rgb []byte) {
+			seqs = append(seqs, s)
+			frames = append(frames, append([]byte(nil), rgb...))
+		},
+		OnError: func(e error) { errs = append(errs, e) },
+	}
+	rgb := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}
+	fr := EncodeFrame(42, rgb)
+	// interleave text and binary, byte at a time
+	stream := append([]byte(`{"cmd":"ping"}`+"\n"), fr...)
+	stream = append(stream, []byte(`{"cmd":"ping"}`+"\n")...)
+	for _, b := range stream {
+		f.Feed([]byte{b})
+	}
+	if len(frames) != 1 || !bytes.Equal(frames[0], rgb) || seqs[0] != 42 {
+		t.Fatalf("frames %v seqs %v", frames, seqs)
+	}
+	if len(lines) != 2 {
+		t.Fatalf("lines %q", lines)
+	}
+
+	// bad checksum
+	bad := append([]byte(nil), fr...)
+	bad[len(bad)-1] ^= 1
+	f.Feed(bad)
+	if len(errs) != 1 || errs[0] != ErrBadChecksum {
+		t.Fatalf("errs %v", errs)
+	}
+	// too big
+	f.Feed([]byte{Magic, 0, 0xff, 0xff})
+	if len(errs) != 2 || errs[1] != ErrFrameTooBig {
+		t.Fatalf("errs %v", errs)
+	}
+	// zero count
+	f.Feed([]byte{Magic, 0, 0, 0})
+	if len(errs) != 3 || errs[2] != ErrFrameTooSmall {
+		t.Fatalf("errs %v", errs)
+	}
+	// still works afterwards; a magic byte mid-line is just data
+	f.Feed([]byte(`{"cmd":"x","s":"` + string(rune(Magic)) + `"}` + "\n"))
+	f.Feed(EncodeFrame(43, rgb))
+	if len(lines) != 3 || len(frames) != 2 || seqs[1] != 43 {
+		t.Fatalf("lines %d frames %d", len(lines), len(frames))
+	}
+
+	// max size frame
+	big := make([]byte, MaxPixels*3)
+	f.Feed(EncodeFrame(1, big))
+	if len(frames) != 3 || len(frames[2]) != MaxPixels*3 {
+		t.Fatalf("max frame not accepted")
+	}
+}

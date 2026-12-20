@@ -151,6 +151,9 @@ func (p *parser) field(c *Command, key string) error {
 	case "reverse":
 		c.Reverse, err = p.boolean()
 		c.Set |= FReverse
+	case "interpolate":
+		c.Interpolate, err = p.boolean()
+		c.Set |= FInterpolate
 	case "color":
 		c.Color, err = p.color()
 		c.Set |= FColor

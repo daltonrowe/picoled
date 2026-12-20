@@ -85,11 +85,25 @@ type Engine struct {
 	// the effect now showing. May be nil.
 	OnTempEnd func(reason EndReason, nowShowing string)
 
+	// RawTimeout is how long to wait for the next host frame before
+	// leaving raw mode, in seconds. 0 waits forever.
+	RawTimeout float64
+	// RawFallback chooses what shows after a timeout.
+	RawFallback RawFallback
+	// RawInterpolate blends between the last two host frames so a slow
+	// host still produces smooth motion, at the cost of one host frame of
+	// latency.
+	RawInterpolate bool
+	// OnRawTimeout is called when raw mode ends by timeout, with the name
+	// of the effect now showing. May be nil.
+	OnRawTimeout func(nowShowing string)
+
 	maxLEDs int
 	// work is the composite render target, out the post-processed frame.
 	work, out []color.RGBA
 	base      slot
 	tmp       *temp
+	raw       raw
 
 	// fadeFrom holds a snapshot of the frame showing when the last switch
 	// happened; it is blended towards work while fading.
@@ -109,7 +123,13 @@ func New(maxLEDs, n int, effect string) (*Engine, error) {
 		work:       make([]color.RGBA, maxLEDs),
 		out:        make([]color.RGBA, maxLEDs),
 		fadeFrom:   make([]color.RGBA, maxLEDs),
+
+		RawTimeout:     DefaultRawTimeout,
+		RawFallback:    FallbackEffect,
+		RawInterpolate: true,
 	}
+	e.raw.prev = make([]color.RGBA, maxLEDs)
+	e.raw.last = make([]color.RGBA, maxLEDs)
 	if err := e.SetLength(n); err != nil {
 		return nil, err
 	}
@@ -135,6 +155,8 @@ func (e *Engine) SetLength(n int) error {
 	e.work = e.work[:n]
 	e.out = e.out[:n]
 	e.fadeFrom = e.fadeFrom[:n]
+	e.raw.prev = e.raw.prev[:n]
+	e.raw.last = e.raw.last[:n]
 	return nil
 }
 
@@ -146,6 +168,7 @@ func (e *Engine) SetEffect(name string, override func(*effects.Params)) error {
 		return err
 	}
 	e.startFade()
+	e.raw.active = false
 	e.base = s
 	e.endTemp(Replaced)
 	return nil
@@ -164,6 +187,7 @@ func (e *Engine) SetTemporary(name string, override func(*effects.Params), secon
 		return err
 	}
 	e.startFade()
+	e.raw.active = false
 	if e.tmp != nil {
 		e.tmp = nil
 		e.notify(Replaced)
@@ -182,8 +206,14 @@ func (e *Engine) Cancel() bool {
 	return true
 }
 
-// Effect returns the name of the effect currently showing.
-func (e *Engine) Effect() string { return e.visible().entry.Name }
+// Effect returns the name of the effect currently showing. In raw mode it
+// returns "raw".
+func (e *Engine) Effect() string {
+	if e.raw.active {
+		return "raw"
+	}
+	return e.visible().entry.Name
+}
 
 // BaseEffect returns the permanent effect's name.
 func (e *Engine) BaseEffect() string { return e.base.entry.Name }
@@ -218,7 +248,9 @@ func (e *Engine) BaseParams() *effects.Params { return &e.base.params }
 // Step advances by dt seconds and returns the frame to push to the strip.
 // The returned slice is reused on the next call.
 func (e *Engine) Step(dt float64) []color.RGBA {
-	if t := e.tmp; t != nil {
+	if e.raw.active && e.stepRaw(dt) {
+		// host frame rendered into work
+	} else if t := e.tmp; t != nil {
 		t.eff.Step(dt, &t.params, e.work)
 		if t.timed {
 			t.seconds -= dt

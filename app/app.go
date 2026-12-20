@@ -37,6 +37,8 @@ type App struct {
 	send   func([]byte)
 	out    Output
 	last   time.Time
+	// rawErrors counts dropped messages (bad checksum, oversize...).
+	rawErrors uint32
 }
 
 // New wires an App. send writes bytes to the host, out drives the strip,
@@ -51,8 +53,13 @@ func New(cfg Config, send func([]byte), out Output, setLED func(bool)) (*App, er
 	eng.OnTempEnd = func(reason engine.EndReason, now string) {
 		a.send(protocol.Event("temp_end").Str("reason", string(reason)).Str("effect", now).Bytes())
 	}
+	eng.OnRawTimeout = func(now string) {
+		a.send(protocol.Event("raw_timeout").Str("effect", now).Bytes())
+	}
 	a.framer.OnLine = a.onLine
+	a.framer.OnFrame = eng.PushRaw
 	a.framer.OnError = func(err error) {
+		a.rawErrors++
 		a.Status.Error(time.Now())
 		a.send(protocol.Err("", "", err.Error()))
 	}
@@ -144,6 +151,29 @@ func (a *App) dispatch(c *protocol.Command) (*protocol.Builder, error) {
 		}
 		return nil, e.SetTemporary(c.Name, func(p *effects.Params) { applyParams(p, c) }, c.Seconds, c.Loops)
 
+	case "raw":
+		if c.Has(protocol.FTimeout) {
+			if c.Timeout < 0 || c.Timeout > 600000 {
+				return nil, errRange("timeout", "0..600000")
+			}
+			e.RawTimeout = float64(c.Timeout) / 1000
+		}
+		if c.Has(protocol.FFallback) {
+			switch engine.RawFallback(c.Fallback) {
+			case engine.FallbackEffect, engine.FallbackOff:
+				e.RawFallback = engine.RawFallback(c.Fallback)
+			default:
+				return nil, errRange("fallback", `"effect" or "off"`)
+			}
+		}
+		if c.Has(protocol.FInterpolate) {
+			e.RawInterpolate = c.Interpolate
+		}
+		if c.Has(protocol.FEnabled) && !c.Enabled {
+			e.ExitRaw()
+		}
+		return nil, nil
+
 	case "cancel":
 		had := e.Cancel()
 		return protocol.NewBuilder(c.ID).Bool("ok", true).Str("cmd", c.Cmd).Bool("cancelled", had), nil
@@ -194,6 +224,7 @@ func (a *App) dispatch(c *protocol.Command) (*protocol.Builder, error) {
 			Int("len", int64(e.Length())).
 			Int("maxLen", int64(e.MaxLength())).
 			Int("fps", int64(a.cfg.FPS)).
+			Int("maxLine", protocol.MaxLine).
 			Strs("effects", effects.Names())
 		return b, nil
 
@@ -216,6 +247,16 @@ func (a *App) status(b *protocol.Builder) {
 		Bool("gamma", e.Gamma).
 		Int("fade", int64(e.Fade*1000+0.5)).
 		Int("len", int64(e.Length()))
+	rs := e.RawStats()
+	b.Bool("raw", e.RawActive()).
+		Int("rawTimeout", int64(e.RawTimeout*1000+0.5)).
+		Str("rawFallback", string(e.RawFallback)).
+		Bool("rawInterpolate", e.RawInterpolate).
+		Int("rawFrames", int64(rs.Frames)).
+		Int("rawGaps", int64(rs.Gaps)).
+		Int("rawErrors", int64(a.rawErrors)).
+		Int("rawSeq", int64(rs.LastSeq)).
+		Int("rawInterval", int64(rs.Interval*1000+0.5))
 }
 
 func writeParams(b *protocol.Builder, p *effects.Params) {
