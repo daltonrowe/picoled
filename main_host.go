@@ -1,8 +1,9 @@
 //go:build !tinygo
 
-// Host simulator: renders the strip as ANSI colour blocks in the terminal.
-// Type an effect name and press enter to switch. Useful for developing effects
-// without flashing a board.
+// Host simulator: speaks the same protocol as the firmware over
+// stdin/stdout and renders the strip as ANSI colour blocks on stderr.
+//
+//	echo '{"cmd":"effect","name":"multiroll"}' | go run .
 package main
 
 import (
@@ -14,29 +15,48 @@ import (
 	"time"
 
 	"picoled/effects"
+	"picoled/protocol"
 )
 
 func main() {
 	leds := make([]color.RGBA, DefaultLEDs)
 	effect := "roll"
+	out := bufio.NewWriter(os.Stdout)
 
-	names := make(chan string)
+	lines := make(chan []byte, 16)
 	go func() {
 		sc := bufio.NewScanner(os.Stdin)
 		for sc.Scan() {
-			names <- strings.TrimSpace(sc.Text())
+			lines <- append([]byte(nil), sc.Bytes()...)
 		}
 	}()
 
+	handle := func(line []byte) {
+		c, err := protocol.Parse(line)
+		if err != nil {
+			out.Write(protocol.Err("", "", err.Error()))
+			return
+		}
+		if c.Cmd == "effect" && c.Has(protocol.FName) {
+			effect = c.Name
+			out.Write(protocol.OK(c.ID, c.Cmd))
+			return
+		}
+		out.Write(protocol.Err(c.ID, c.Cmd, "unknown command"))
+	}
+
 	next := time.Now()
 	for {
-		select {
-		case n := <-names:
-			if n != "" {
-				effect = n
+	drain:
+		for {
+			select {
+			case l := <-lines:
+				handle(l)
+			default:
+				break drain
 			}
-		default:
 		}
+		out.Flush()
 
 		effects.Fill(effect, leds)
 		render(effect, leds)
@@ -52,5 +72,5 @@ func render(effect string, leds []color.RGBA) {
 		fmt.Fprintf(&b, "\033[48;2;%d;%d;%dm \033[0m", c.R, c.G, c.B)
 	}
 	fmt.Fprintf(&b, " %s", effect)
-	os.Stdout.WriteString(b.String())
+	os.Stderr.WriteString(b.String())
 }

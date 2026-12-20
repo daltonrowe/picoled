@@ -1,39 +1,35 @@
 //go:build tinygo
 
+// Package serial wraps the board's USB CDC serial port.
 package serial
 
-import (
-	"errors"
-	"machine"
+import "machine"
 
-	"github.com/buger/jsonparser"
-)
-
-func Read() (data string, err error) {
-	bytes := [256]byte{}
-	next := 0
-
+// Drain reads every byte currently buffered on the serial port into buf,
+// calling fn for each chunk. It never blocks. Returns the number of bytes
+// read.
+func Drain(buf []byte, fn func([]byte)) int {
+	total := 0
 	for machine.Serial.Buffered() > 0 {
-		c, err := machine.Serial.ReadByte()
-
-		if err == nil {
-			bytes[next] = c
-			next += 1
+		n := 0
+		for n < len(buf) && machine.Serial.Buffered() > 0 {
+			c, err := machine.Serial.ReadByte()
+			if err != nil {
+				break
+			}
+			buf[n] = c
+			n++
 		}
-	}
-
-	if next > 0 {
-		s := bytes[0:next]
-		name, err := jsonparser.GetString(s, "name")
-
-		if err == nil {
-			data = name
+		if n == 0 {
+			break
 		}
+		fn(buf[:n])
+		total += n
 	}
+	return total
+}
 
-	if len(data) == 0 {
-		err = errors.New("Effect not found")
-	}
-
-	return
+// Write sends b to the host.
+func Write(b []byte) {
+	machine.Serial.Write(b)
 }
