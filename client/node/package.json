@@ -1,0 +1,30 @@
+{
+  "name": "picoled",
+  "version": "0.9.0",
+  "description": "Drive a picoled WS2812 controller over USB serial. No dependencies.",
+  "license": "MIT",
+  "main": "lib/index.js",
+  "bin": {
+    "picoled": "bin/picoled.js"
+  },
+  "files": [
+    "lib",
+    "bin",
+    "examples",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.11"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "ws2812",
+    "neopixel",
+    "led",
+    "raspberry-pi",
+    "pico",
+    "serial"
+  ]
+}
