@@ -3,7 +3,7 @@ TARGET ?= pico
 PORT   ?= /dev/ttyACM0
 OUT    ?= build/picoled.uf2
 
-.PHONY: build flash monitor test vet sim lsp clean
+.PHONY: build flash monitor test vet sim lsp clean client-test
 
 build:
 	mkdir -p build
@@ -34,3 +34,7 @@ lsp:
 
 clean:
 	rm -rf build
+
+# Node client tests (runs the simulator end to end).
+client-test:
+	cd client/node && npm test
