@@ -9,6 +9,7 @@ import (
 	"tinygo.org/x/drivers/ws2812"
 
 	"picoled/app"
+	"picoled/persist"
 	"picoled/serial"
 )
 
@@ -24,14 +25,23 @@ func main() {
 
 	machine.LED.Configure(machine.PinConfig{Mode: machine.PinOutput})
 
-	a, err := app.New(config(), serial.Write, ws, machine.LED.Set)
+	a, err := app.New(config(), serial.Write, ws, machine.LED.Set, persist.FlashStore{})
 	if err != nil {
 		panic(err)
 	}
 
 	var rx [64]byte
+	connected := false
 	next := time.Now()
 	for {
+		// Greet the host each time it opens the port.
+		if dtr := machine.Serial.DTR(); dtr != connected {
+			connected = dtr
+			if dtr {
+				a.Hello()
+			}
+		}
+
 		a.Frame(time.Now())
 
 		next = next.Add(Tick)

@@ -2,7 +2,10 @@ package app
 
 import "errors"
 
-var errUnknownCommand = errors.New("unknown command")
+var (
+	errUnknownCommand = errors.New("unknown command")
+	errNoStore        = errors.New("no storage on this build")
+)
 
 type fieldError struct{ msg string }
 

@@ -8,7 +8,7 @@ import (
 )
 
 // Version is reported by the info command.
-const Version = "0.7.0"
+const Version = "0.8.0"
 
 const (
 	// FPS is the target render rate.

@@ -9,6 +9,7 @@ import (
 
 	"picoled/effects"
 	"picoled/engine"
+	"picoled/persist"
 	"picoled/pixel"
 	"picoled/protocol"
 )
@@ -39,11 +40,15 @@ type App struct {
 	last   time.Time
 	// rawErrors counts dropped messages (bad checksum, oversize...).
 	rawErrors uint32
+
+	store    persist.Store
+	restored bool
 }
 
 // New wires an App. send writes bytes to the host, out drives the strip,
-// setLED drives the status indicator (may be nil).
-func New(cfg Config, send func([]byte), out Output, setLED func(bool)) (*App, error) {
+// setLED drives the status indicator (may be nil), store holds the saved
+// configuration (may be nil). A valid saved configuration is applied.
+func New(cfg Config, send func([]byte), out Output, setLED func(bool), store persist.Store) (*App, error) {
 	eng, err := engine.New(cfg.MaxLEDs, cfg.DefaultLEDs, cfg.Effect)
 	if err != nil {
 		return nil, err
@@ -56,6 +61,12 @@ func New(cfg Config, send func([]byte), out Output, setLED func(bool)) (*App, er
 	eng.OnRawTimeout = func(now string) {
 		a.send(protocol.Event("raw_timeout").Str("effect", now).Bytes())
 	}
+	a.store = store
+	if store != nil {
+		if rec, err := persist.Load(store); err == nil {
+			a.restored = a.apply(&rec) == nil
+		}
+	}
 	a.framer.OnLine = a.onLine
 	a.framer.OnFrame = eng.PushRaw
 	a.framer.OnError = func(err error) {
@@ -64,6 +75,56 @@ func New(cfg Config, send func([]byte), out Output, setLED func(bool)) (*App, er
 		a.send(protocol.Err("", "", err.Error()))
 	}
 	return a, nil
+}
+
+// Hello announces the firmware to a newly connected host.
+func (a *App) Hello() {
+	a.send(protocol.Event("hello").Str("version", a.cfg.Version).Bool("restored", a.restored).Bytes())
+}
+
+// Restored reports whether a saved configuration was applied at start.
+func (a *App) Restored() bool { return a.restored }
+
+// snapshot captures the current base configuration.
+func (a *App) snapshot() persist.Record {
+	e := a.Engine
+	p := e.BaseParams()
+	return persist.Record{
+		Effect: e.BaseEffect(), Speed: float32(p.Speed), Period: float32(p.Period),
+		Color: pixel.To3(p.Color), Color2: pixel.To3(p.Color2), Reverse: p.Reverse,
+		Density: float32(p.Density), Level: float32(p.Level),
+		Brightness: e.Brightness, Gamma: e.Gamma, FadeMs: uint16(e.Fade*1000 + 0.5), Len: uint16(e.Length()),
+		RawTimeoutMs: uint32(e.RawTimeout*1000 + 0.5), RawFallbackOff: e.RawFallback == engine.FallbackOff,
+		RawInterpolate: e.RawInterpolate,
+	}
+}
+
+// apply restores a snapshot. Unknown effects or lengths are rejected and
+// nothing changes.
+func (a *App) apply(r *persist.Record) error {
+	e := a.Engine
+	if _, ok := effects.Lookup(r.Effect); !ok {
+		return engine.ErrUnknownEffect
+	}
+	if err := e.SetLength(int(r.Len)); err != nil {
+		return err
+	}
+	e.SetEffect(r.Effect, func(p *effects.Params) {
+		p.Speed, p.Period = float64(r.Speed), float64(r.Period)
+		p.Color, p.Color2 = pixel.From3(r.Color), pixel.From3(r.Color2)
+		p.Reverse = r.Reverse
+		p.Density, p.Level = float64(r.Density), float64(r.Level)
+	})
+	e.Brightness = r.Brightness
+	e.Gamma = r.Gamma
+	e.Fade = float64(r.FadeMs) / 1000
+	e.RawTimeout = float64(r.RawTimeoutMs) / 1000
+	e.RawFallback = engine.FallbackEffect
+	if r.RawFallbackOff {
+		e.RawFallback = engine.FallbackOff
+	}
+	e.RawInterpolate = r.RawInterpolate
+	return nil
 }
 
 // Feed passes bytes received from the host into the protocol layer.
@@ -172,6 +233,38 @@ func (a *App) dispatch(c *protocol.Command) (*protocol.Builder, error) {
 		if c.Has(protocol.FEnabled) && !c.Enabled {
 			e.ExitRaw()
 		}
+		return nil, nil
+
+	case "save":
+		if a.store == nil {
+			return nil, errNoStore
+		}
+		rec := a.snapshot()
+		return nil, persist.Save(a.store, &rec)
+
+	case "load":
+		if a.store == nil {
+			return nil, errNoStore
+		}
+		rec, err := persist.Load(a.store)
+		if err != nil {
+			return nil, err
+		}
+		return nil, a.apply(&rec)
+
+	case "reset":
+		if a.store != nil {
+			if err := persist.Clear(a.store); err != nil {
+				return nil, err
+			}
+		}
+		fresh, err := engine.New(a.cfg.MaxLEDs, a.cfg.DefaultLEDs, a.cfg.Effect)
+		if err != nil {
+			return nil, err
+		}
+		fresh.OnTempEnd, fresh.OnRawTimeout = e.OnTempEnd, e.OnRawTimeout
+		a.Engine = fresh
+		a.framer.OnFrame = fresh.PushRaw
 		return nil, nil
 
 	case "cancel":

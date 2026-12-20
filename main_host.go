@@ -4,6 +4,10 @@
 // stdin/stdout and renders the strip as ANSI colour blocks on stderr.
 //
 //	echo '{"cmd":"effect","name":"multiroll"}' | go run .
+//
+// Set PICOLED_STATE=path to persist save/load to a file, PICOLED_QUIET=1
+// to suppress the rendering and PICOLED_EXIT_ON_EOF=1 to quit when stdin
+// closes.
 package main
 
 import (
@@ -15,6 +19,7 @@ import (
 	"time"
 
 	"picoled/app"
+	"picoled/persist"
 )
 
 type ansiOut struct {
@@ -37,11 +42,16 @@ func (o ansiOut) WriteColors(leds []color.RGBA) error {
 
 func main() {
 	out := bufio.NewWriter(os.Stdout)
+	var store persist.Store
+	if p := os.Getenv("PICOLED_STATE"); p != "" {
+		store = persist.FileStore{Path: p}
+	}
 	var a *app.App
-	a, err := app.New(config(), func(b []byte) { out.Write(b) }, ansiOut{func() string { return a.Engine.Effect() }}, nil)
+	a, err := app.New(config(), func(b []byte) { out.Write(b) }, ansiOut{func() string { return a.Engine.Effect() }}, nil, store)
 	if err != nil {
 		panic(err)
 	}
+	a.Hello()
 
 	chunks := make(chan []byte, 64)
 	go func() {

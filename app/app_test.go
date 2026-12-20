@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"picoled/engine"
+	"picoled/persist"
 	"picoled/pixel"
 	"picoled/protocol"
 )
@@ -27,7 +29,7 @@ func newTestApp(t *testing.T) (*App, *fakeOut, *[]string) {
 	var sent []string
 	out := &fakeOut{}
 	a, err := New(Config{Version: "test", MaxLEDs: 100, DefaultLEDs: 10, FPS: 50, Effect: "roll"},
-		func(b []byte) { sent = append(sent, strings.TrimSpace(string(b))) }, out, nil)
+		func(b []byte) { sent = append(sent, strings.TrimSpace(string(b))) }, out, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,6 +260,86 @@ func TestRawFrames(t *testing.T) {
 	a.Feed(fr)
 	if r := feed(`{"cmd":"raw","enabled":false}`); r["ok"] != true || a.Engine.RawActive() {
 		t.Error("raw enabled:false should exit raw mode")
+	}
+}
+
+func TestPersistence(t *testing.T) {
+	cfg := Config{Version: "test", MaxLEDs: 100, DefaultLEDs: 10, FPS: 50, Effect: "roll"}
+	var store persist.MemStore
+	var sent []string
+	send := func(b []byte) { sent = append(sent, strings.TrimSpace(string(b))) }
+	a, err := New(cfg, send, &fakeOut{}, nil, &store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Restored() {
+		t.Error("nothing to restore yet")
+	}
+	a.Hello()
+	if h := decode(t, sent[0]); h["event"] != "hello" || h["restored"] != false || h["version"] != "test" {
+		t.Error(h)
+	}
+	feed := func(s string) map[string]any {
+		a.Feed([]byte(s + "\n"))
+		return decode(t, sent[len(sent)-1]) // last message is the ack; events come first
+	}
+	feed(`{"cmd":"effect","name":"fire","speed":2,"color":"#112233","reverse":true,"density":0.7}`)
+	feed(`{"cmd":"brightness","value":77}`)
+	feed(`{"cmd":"gamma","enabled":false}`)
+	feed(`{"cmd":"len","value":42}`)
+	feed(`{"cmd":"fade","ms":120}`)
+	feed(`{"cmd":"raw","timeout":4000,"fallback":"off","interpolate":false}`)
+	feed(`{"cmd":"temp","name":"solid","seconds":60}`) // temps are not saved
+	if r := feed(`{"cmd":"save"}`); r["ok"] != true {
+		t.Fatal(r)
+	}
+
+	// Boot a second app from the same store: it must come up restored.
+	b, err := New(cfg, func([]byte) {}, &fakeOut{}, nil, &store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !b.Restored() {
+		t.Fatal("not restored")
+	}
+	e := b.Engine
+	p := e.Params()
+	if e.Effect() != "fire" || p.Speed != 2 || p.Color != pixel.RGB(0x11, 0x22, 0x33) || !p.Reverse || p.Density < 0.69 || p.Density > 0.71 {
+		t.Errorf("%s %+v", e.Effect(), p)
+	}
+	if e.Brightness != 77 || e.Gamma || e.Length() != 42 || e.Fade < 0.119 || e.Fade > 0.121 {
+		t.Errorf("%d %v %d %v", e.Brightness, e.Gamma, e.Length(), e.Fade)
+	}
+	if e.RawTimeout != 4 || e.RawFallback != engine.FallbackOff || e.RawInterpolate {
+		t.Errorf("%v %v %v", e.RawTimeout, e.RawFallback, e.RawInterpolate)
+	}
+
+	// load re-applies after live changes; reset forgets and returns to defaults.
+	feed(`{"cmd":"brightness","value":1}`)
+	if r := feed(`{"cmd":"load"}`); r["ok"] != true || a.Engine.Brightness != 77 {
+		t.Error(r, a.Engine.Brightness)
+	}
+	if r := feed(`{"cmd":"reset"}`); r["ok"] != true {
+		t.Error(r)
+	}
+	if a.Engine.Effect() != "roll" || a.Engine.Brightness != 255 || a.Engine.Length() != 10 {
+		t.Errorf("reset: %s %d %d", a.Engine.Effect(), a.Engine.Brightness, a.Engine.Length())
+	}
+	if r := feed(`{"cmd":"load"}`); r["ok"] != false || r["err"] != "no saved config" {
+		t.Error(r)
+	}
+	// raw frames still reach the new engine after reset
+	a.Feed(protocol.EncodeFrame(0, make([]byte, 3)))
+	if !a.Engine.RawActive() {
+		t.Error("framer not rewired after reset")
+	}
+
+	// no store
+	c, _ := New(cfg, send, &fakeOut{}, nil, nil)
+	n := len(sent)
+	c.Feed([]byte(`{"cmd":"save"}` + "\n"))
+	if r := decode(t, sent[n]); r["ok"] != false {
+		t.Error(r)
 	}
 }
 
